@@ -104,7 +104,7 @@ const ReconcilePanel: React.FC<{
   };
 
   return (
-    <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden">
+    <section className="self-start h-auto w-full max-w-xl rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden">
       <style>{`
         .rc-scroll::-webkit-scrollbar{width:10px}
         .rc-scroll::-webkit-scrollbar-track{background:transparent}

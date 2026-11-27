@@ -398,7 +398,7 @@ export function useFinanceApp() {
 
   const archiveCycleAndStartNew = useCallback((newStart: string) => {
   if (!cycleStart) return;
-  const leftover = effectiveIncome - totalExpenses;
+  const leftover = sources.reduce((sum, s) => sum + Number(s.balance ?? 0), 0);
   const archive: MonthlyArchive = {
     month: cycleStart,
     cycleStart,
