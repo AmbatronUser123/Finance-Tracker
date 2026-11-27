@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FiLock, FiDelete, FiShield, FiAlertTriangle } from 'react-icons/fi';
-import { loadConfig, saveConfig, loadGuard, clearGuard, recordFail, remainingSeconds, verifyPin, wipeAllAppData, bioAvailable, bioRegister, bioVerify, LOCK_EVENT, CONFIG_EVENT, LockConfig } from '../appLockCore';
+import {
+  loadConfig, saveConfig, loadGuard, clearGuard, recordFail, remainingSeconds, verifyPin,
+  wipeAllAppData, bioAvailable, bioRegister, bioVerify, isSecureLockContext,
+  INSECURE_MESSAGE, BACKGROUND_GRACE_MS, LOCK_EVENT, CONFIG_EVENT, LockConfig,
+} from '../appLockCore';
+
+type Stage = 'locked' | 'bioPrompt' | 'open';
 
 const PinPad: React.FC<{ value: string; onChange: (v: string) => void; onSubmit: () => void; disabled?: boolean }> = ({ value, onChange, onSubmit, disabled }) => {
   const press = (d: string) => { if (!disabled && value.length < 8) onChange(value + d); };
@@ -37,9 +43,16 @@ const PinPad: React.FC<{ value: string; onChange: (v: string) => void; onSubmit:
   );
 };
 
+const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-50 dark:bg-slate-900 px-4 overflow-y-auto">
+    <div className="w-full max-w-sm text-center py-8">{children}</div>
+  </div>
+);
+
 const AppLock: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const secure = isSecureLockContext();
   const [config, setConfig] = useState<LockConfig | null>(loadConfig);
-  const [locked, setLocked] = useState(() => !!loadConfig());
+  const [stage, setStage] = useState<Stage>(() => (loadConfig() ? 'locked' : 'open'));
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,103 +60,171 @@ const AppLock: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [remaining, setRemaining] = useState(() => remainingSeconds(loadGuard()));
   const [showReset, setShowReset] = useState(false);
   const [erase, setErase] = useState('');
-  const timer = useRef<number | undefined>(undefined);
+
+  const lastActive = useRef(Date.now());
+  const hiddenAt = useRef(0);
+  const bgTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => { bioAvailable().then(setBio); }, []);
 
-  useEffect(() => {
-    const onConfig = () => { const c = loadConfig(); setConfig(c); if (!c) { setLocked(false); setShowReset(false); } };
-    const onLock = () => { if (loadConfig()) { setLocked(true); setPin(''); setErr(''); setShowReset(false); setRemaining(remainingSeconds(loadGuard())); } };
-    window.addEventListener(CONFIG_EVENT, onConfig);
-    window.addEventListener(LOCK_EVENT, onLock);
-    return () => { window.removeEventListener(CONFIG_EVENT, onConfig); window.removeEventListener(LOCK_EVENT, onLock); };
+  const lock = useCallback(() => {
+    if (!loadConfig()) return;
+    setStage('locked'); setPin(''); setErr(''); setShowReset(false); setErase('');
+    setRemaining(remainingSeconds(loadGuard()));
   }, []);
 
   useEffect(() => {
-    if (!locked) return;
+    const onConfig = () => { const c = loadConfig(); setConfig(c); if (!c) setStage('open'); };
+    const onLock = () => lock();
+    window.addEventListener(CONFIG_EVENT, onConfig);
+    window.addEventListener(LOCK_EVENT, onLock);
+    return () => { window.removeEventListener(CONFIG_EVENT, onConfig); window.removeEventListener(LOCK_EVENT, onLock); };
+  }, [lock]);
+
+  useEffect(() => {
+    if (stage !== 'locked') return;
     const t = window.setInterval(() => setRemaining(remainingSeconds(loadGuard())), 250);
     return () => window.clearInterval(t);
-  }, [locked]);
+  }, [stage]);
 
-  const lock = useCallback(() => { if (loadConfig()) { setLocked(true); setPin(''); setErr(''); setRemaining(remainingSeconds(loadGuard())); } }, []);
   useEffect(() => {
-    if (locked || !config) return;
-    const reset = () => { window.clearTimeout(timer.current); timer.current = window.setTimeout(lock, config.idleMinutes * 60000); };
-    const evs: (keyof WindowEventMap)[] = ['mousemove', 'keydown', 'touchstart', 'scroll', 'click'];
-    evs.forEach(e => window.addEventListener(e, reset, { passive: true }));
-    reset();
-    return () => { evs.forEach(e => window.removeEventListener(e, reset)); window.clearTimeout(timer.current); };
-  }, [locked, config, lock]);
+    if (stage !== 'open' || !config) return;
+    const idleMs = Math.max(1, config.idleMinutes) * 60000;
+    lastActive.current = Date.now();
+    const bump = () => { lastActive.current = Date.now(); };
+    const evs: (keyof WindowEventMap)[] = ['mousemove', 'pointerdown', 'keydown', 'touchstart', 'scroll', 'click'];
+    evs.forEach(e => window.addEventListener(e, bump, { passive: true }));
+
+    const tick = window.setInterval(() => {
+      if (Date.now() - lastActive.current >= idleMs) lock();
+    }, 1000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt.current = Date.now();
+        window.clearTimeout(bgTimer.current);
+        bgTimer.current = window.setTimeout(() => { if (document.visibilityState === 'hidden') lock(); }, BACKGROUND_GRACE_MS);
+      } else {
+        window.clearTimeout(bgTimer.current);
+        const away = hiddenAt.current ? Date.now() - hiddenAt.current : 0;
+        hiddenAt.current = 0;
+        if (away >= BACKGROUND_GRACE_MS || Date.now() - lastActive.current >= idleMs) lock();
+        else bump();
+      }
+    };
+    const onPageHide = () => lock();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      evs.forEach(e => window.removeEventListener(e, bump));
+      window.clearInterval(tick);
+      window.clearTimeout(bgTimer.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [stage, config, lock]);
+
+  const shouldOfferBio = (c: LockConfig | null) =>
+    !!c && bio && secure && !c.biometricId && !c.bioSkipped;
+
+  const finishUnlock = (c: LockConfig | null) => {
+    clearGuard(); setRemaining(0); setPin(''); setErr('');
+    setStage(shouldOfferBio(c) ? 'bioPrompt' : 'open');
+  };
 
   const submit = async () => {
-    if (!config || remaining > 0) return;
+    if (!config || remaining > 0 || !secure) return;
     setErr(''); setBusy(true);
     try {
-      if (await verifyPin(pin, config)) { clearGuard(); setRemaining(0); setLocked(false); setPin(''); }
-      else { const g = recordFail(); setRemaining(remainingSeconds(g)); setPin(''); setErr(remainingSeconds(g) > 0 ? '' : 'Wrong PIN.'); }
-    } catch { setErr('Something went wrong. Try again.'); }
+      if (await verifyPin(pin, config)) finishUnlock(config);
+      else { const g = recordFail(); const r = remainingSeconds(g); setRemaining(r); setPin(''); setErr(r > 0 ? '' : 'Wrong PIN.'); }
+    } catch { setErr('Could not verify PIN here. Use the https:// address.'); }
     setBusy(false);
   };
 
   const useBio = async () => {
     if (!config?.biometricId) return;
     setBusy(true); setErr('');
-    try { if (await bioVerify(config.biometricId)) { clearGuard(); setRemaining(0); setLocked(false); setPin(''); } else setErr('Biometric check failed.'); }
+    try { if (await bioVerify(config.biometricId)) finishUnlock(config); else setErr('Biometric check failed.'); }
     catch { setErr('Biometric unavailable. Use your PIN.'); }
     setBusy(false);
   };
 
-  const enableBio = async () => {
+  const acceptBio = async () => {
     if (!config) return;
-    try { const id = await bioRegister(); saveConfig({ ...config, biometricId: id }); } catch {}
+    setBusy(true);
+    try { const id = await bioRegister(); saveConfig({ ...config, biometricId: id, bioSkipped: false }); }
+    catch { saveConfig({ ...config, bioSkipped: true }); }
+    setStage('open'); setBusy(false);
   };
+  const skipBio = () => { if (config) saveConfig({ ...config, bioSkipped: true }); setStage('open'); };
 
   const doWipe = () => { if (erase === 'ERASE') { wipeAllAppData(); window.location.reload(); } };
 
-  if (!locked) return <>{children}</>;
-
   const cooling = remaining > 0;
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-50 dark:bg-slate-900 px-4 overflow-y-auto">
-      <div className="w-full max-w-sm text-center py-8">
-        <div className="mx-auto mb-5 w-12 h-12 rounded-2xl bg-accent-600/10 text-accent-600 flex items-center justify-center"><FiLock className="w-6 h-6" /></div>
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Enter your PIN</h1>
-        <p className="mt-1 mb-6 text-sm text-slate-500 dark:text-slate-400">Your data stays on this device.</p>
+    <>
+      <div className={stage === 'open' ? 'contents' : 'hidden'} aria-hidden={stage !== 'open'}>{children}</div>
 
-        {cooling && (
-          <div role="alert" className="mb-5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
-            Too many attempts. Try again in <span className="font-semibold tabular-nums">{remaining}s</span>
+      {stage === 'bioPrompt' && (
+        <Shell>
+          <div className="mx-auto mb-5 w-12 h-12 rounded-2xl bg-accent-600/10 text-accent-600 flex items-center justify-center"><FiShield className="w-6 h-6" /></div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Unlock faster next time</h1>
+          <p className="mt-1 mb-6 text-sm text-slate-500 dark:text-slate-400">Use your fingerprint or face instead of typing a PIN. Stays on this device.</p>
+          <div className="space-y-3">
+            <button type="button" disabled={busy} onClick={acceptBio} className="w-full h-12 rounded-xl bg-accent-600 text-white font-medium hover:bg-accent-700 disabled:opacity-40 flex items-center justify-center gap-2"><FiShield /> Enable biometrics</button>
+            <button type="button" disabled={busy} onClick={skipBio} className="w-full h-12 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Skip for now</button>
           </div>
-        )}
+          <p className="mt-4 text-xs text-slate-400">You can turn this on later in Settings → App Lock.</p>
+        </Shell>
+      )}
 
-        <PinPad value={pin} onChange={v => { setPin(v); setErr(''); }} onSubmit={submit} disabled={cooling || busy} />
-        {err && <p className="mt-4 text-sm text-red-600 dark:text-red-400" role="alert">{err}</p>}
+      {stage === 'locked' && (
+        <Shell>
+          <div className="mx-auto mb-5 w-12 h-12 rounded-2xl bg-accent-600/10 text-accent-600 flex items-center justify-center"><FiLock className="w-6 h-6" /></div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Enter your PIN</h1>
+          <p className="mt-1 mb-6 text-sm text-slate-500 dark:text-slate-400">Your data stays on this device.</p>
 
-        {config?.biometricId && bio && !cooling && (
-          <button type="button" disabled={busy} onClick={useBio} className="mt-4 inline-flex items-center gap-2 text-sm text-accent-600 hover:underline"><FiShield /> Unlock with biometrics</button>
-        )}
-        {bio && !config?.biometricId && !cooling && (
-          <button type="button" onClick={enableBio} className="mt-4 block mx-auto text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">Enable biometrics for next time</button>
-        )}
-
-        {!showReset ? (
-          <button type="button" onClick={() => setShowReset(true)} className="mt-6 block mx-auto text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">Forgot PIN? Reset lock</button>
-        ) : (
-          <div className="mt-6 rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4 text-left">
-            <div className="flex items-start gap-2 text-red-700 dark:text-red-300 text-sm font-medium"><FiAlertTriangle className="mt-0.5 shrink-0" /> This permanently deletes ALL financial data on this device (transactions, budgets, categories, sources, goals, debts). It cannot be undone.</div>
-            <label className="mt-3 block text-xs text-red-700 dark:text-red-300" htmlFor="erase-confirm">Type ERASE to confirm</label>
-            <input id="erase-confirm" value={erase} onChange={e => setErase(e.target.value)} autoComplete="off"
-              className="mt-1 w-full h-10 rounded-lg border border-red-300 dark:border-red-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100" placeholder="ERASE" />
-            <div className="mt-3 flex gap-2">
-              <button type="button" disabled={erase !== 'ERASE'} onClick={doWipe}
-                className="flex-1 h-10 rounded-lg bg-red-600 text-white text-sm font-medium hover:bg-red-700 disabled:opacity-40">Erase everything</button>
-              <button type="button" onClick={() => { setShowReset(false); setErase(''); }}
-                className="flex-1 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+          {!secure ? (
+            <div role="alert" className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-800 dark:text-amber-200 text-left">
+              {INSECURE_MESSAGE}
             </div>
-          </div>
-        )}
-      </div>
-    </div>
+          ) : (
+            <>
+              {cooling && (
+                <div role="alert" className="mb-5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+                  Too many attempts. Try again in <span className="font-semibold tabular-nums">{remaining}s</span>
+                </div>
+              )}
+
+              <PinPad value={pin} onChange={v => { setPin(v); setErr(''); }} onSubmit={submit} disabled={cooling || busy} />
+              {err && <p className="mt-4 text-sm text-red-600 dark:text-red-400" role="alert">{err}</p>}
+
+              {config?.biometricId && bio && !cooling && (
+                <button type="button" disabled={busy} onClick={useBio} className="mt-4 inline-flex items-center gap-2 text-sm text-accent-600 hover:underline"><FiShield /> Unlock with biometrics</button>
+              )}
+
+              {!showReset ? (
+                <button type="button" onClick={() => setShowReset(true)} className="mt-6 block mx-auto text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">Forgot PIN? Reset lock</button>
+              ) : (
+                <div className="mt-6 rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4 text-left">
+                  <div className="flex items-start gap-2 text-red-700 dark:text-red-300 text-sm font-medium"><FiAlertTriangle className="mt-0.5 shrink-0" /> This permanently deletes ALL financial data on this device (transactions, budgets, categories, sources, goals, debts). It cannot be undone.</div>
+                  <label className="mt-3 block text-xs text-red-700 dark:text-red-300" htmlFor="erase-confirm">Type ERASE to confirm</label>
+                  <input id="erase-confirm" value={erase} onChange={e => setErase(e.target.value)} autoComplete="off"
+                    className="mt-1 w-full h-10 rounded-lg border border-red-300 dark:border-red-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100" placeholder="ERASE" />
+                  <div className="mt-3 flex gap-2">
+                    <button type="button" disabled={erase !== 'ERASE'} onClick={doWipe} className="flex-1 h-10 rounded-lg bg-red-600 text-white text-sm font-medium hover:bg-red-700 disabled:opacity-40">Erase everything</button>
+                    <button type="button" onClick={() => { setShowReset(false); setErase(''); }} className="flex-1 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </Shell>
+      )}
+    </>
   );
 };
 export default AppLock;

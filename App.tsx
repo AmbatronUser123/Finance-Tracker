@@ -22,9 +22,12 @@ import ReportsView from './components/ReportsView';
 import Sidebar, { navItems } from './components/Sidebar';
 import { useFinanceApp } from './hooks/useFinanceApp';
 import AppLock from './components/AppLock';
+import NewCycleWizard from './components/NewCycleWizard';
 
 const AppContent: React.FC = () => {
   const app = useFinanceApp();
+
+  const [cycleWizard, setCycleWizard] = React.useState(false);
 
   const renderView = (): React.ReactNode => {
     switch (app.currentView) {
@@ -144,7 +147,7 @@ const AppContent: React.FC = () => {
           <DataManager
             onImport={app.handleImportData}
             onExport={app.handleExportData}
-            onResetCurrentMonth={app.handleStartNextCycleNow}
+            onResetCurrentMonth={() => setCycleWizard(true)}
           />
         );
       case 'reports': {
@@ -230,6 +233,29 @@ const AppContent: React.FC = () => {
       <CategoryDetailModal
         category={app.viewingCategory}
         onClose={() => app.setViewingCategory(null)}
+      />
+
+      <NewCycleWizard
+        open={cycleWizard}
+        onClose={() => setCycleWizard(false)}
+        sources={app.sources}
+        lastCycleIncome={app.cycleIncome}
+        paydayDay={app.paydayDay}
+          onConfirm={(r) => {
+            r.adjustments.forEach(a => app.handleEditSource(a.sourceId, a.name, a.to));
+            app.handleSetPayday(r.paydayDay);
+            app.handleStartNextCycleNow();
+
+            const today = new Date().toISOString().slice(0, 10);
+            const salaryTo = (r as unknown as { salarySourceId?: string }).salarySourceId;
+            if (r.income > 0 && salaryTo) {
+              app.handleAddIncome({ amount: r.income, sourceId: salaryTo, description: 'Gaji', date: today });
+            }
+            r.extras.forEach(e =>
+              app.handleAddIncome({ amount: e.amount, sourceId: e.sourceId, description: e.label, date: today })
+            );
+            setCycleWizard(false);
+          }}
       />
 
     </div>

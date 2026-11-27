@@ -2,6 +2,7 @@ import React from 'react';
 import { AppSettings, DashboardSections, TextSize } from '../src/utils/settings';
 import { ACCENT_PALETTES, AccentName } from '../src/utils/accentPalettes';
 import { CURRENCIES, CurrencyCode, DateStyle, NumberStyle, formatDate, formatMoney } from '../src/utils/currency';
+import AppLockSettings from './AppLockSettings';
 
 interface SettingsPageProps {
   settings: AppSettings;
@@ -65,6 +66,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onChange, onSecti
 
   return (
     <div className="space-y-6 max-w-3xl">
+      <AppLockSettings />
       {/* Look */}
       <div className={cardClass}>
         <h3 className={titleClass}>Look</h3>
