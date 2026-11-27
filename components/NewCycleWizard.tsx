@@ -9,6 +9,7 @@ export type ExtraIncome = { id: string; label: string; amount: number; sourceId:
 export type Adjustment = { sourceId: string; name: string; from: number; to: number; delta: number };
 export type NewCycleResult = {
   income: number;
+  salarySourceId: string;
   extras: ExtraIncome[];
   adjustments: Adjustment[];
   paydayDay: number;
@@ -50,8 +51,7 @@ const primary = btn + ' bg-accent-600 text-white hover:bg-accent-700 inline-flex
 const ghost = btn + ' border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2';
 
 const Diff: React.FC<{ delta: number }> = ({ delta }) => {
-  if (delta === 0)
-    return <span className="text-xs text-slate-400">matches</span>;
+  if (delta === 0) return <span className="text-xs text-slate-400">matches</span>;
   const up = delta > 0;
   return (
     <span className={'inline-flex items-center gap-1 text-xs font-medium tabular-nums ' + (up ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
@@ -71,6 +71,7 @@ const NewCycleWizard: React.FC<{
 }> = ({ open, onClose, sources, lastCycleIncome, paydayDay = 1, onConfirm }) => {
   const [step, setStep] = useState(0);
   const [incomeStr, setIncomeStr] = useState('');
+  const [salarySource, setSalarySource] = useState('');
   const [payday, setPayday] = useState(paydayDay);
   const [extras, setExtras] = useState<{ id: string; label: string; amountStr: string; sourceId: string }[]>([]);
   const [real, setReal] = useState<Record<string, string>>({});
@@ -81,6 +82,7 @@ const NewCycleWizard: React.FC<{
     if (!open) return;
     setStep(0);
     setIncomeStr(lastCycleIncome ? String(lastCycleIncome) : '');
+    setSalarySource('');
     setPayday(paydayDay);
     setExtras([]);
     setReal({});
@@ -88,12 +90,13 @@ const NewCycleWizard: React.FC<{
   }, [open, lastCycleIncome, paydayDay]);
 
   const income = parseAmount(incomeStr);
-  const dirty = incomeStr !== String(lastCycleIncome || '') || extras.length > 0 || Object.values(real).some(v => v !== '');
+  const dirty =
+    incomeStr !== String(lastCycleIncome || '') ||
+    salarySource !== '' ||
+    extras.length > 0 ||
+    Object.values(real).some(v => v !== '');
 
-  const extraRows = useMemo(
-    () => extras.map(e => ({ ...e, amount: parseAmount(e.amountStr) })),
-    [extras]
-  );
+  const extraRows = useMemo(() => extras.map(e => ({ ...e, amount: parseAmount(e.amountStr) })), [extras]);
   const extrasValid = extraRows.every(e => e.label.trim() !== '' && e.amount !== null && e.sourceId !== '');
   const extrasTotal = extraRows.reduce((s, e) => s + (e.amount ?? 0), 0);
   const totalIn = (income ?? 0) + extrasTotal;
@@ -109,18 +112,18 @@ const NewCycleWizard: React.FC<{
     [sources, real]
   );
 
-  const adjustments: Adjustment[] = rows.filter(r => r.touched).map(r => ({ sourceId: r.s.id, name: r.s.name, from: r.from, to: r.to, delta: r.delta }));
+  const adjustments: Adjustment[] = rows
+    .filter(r => r.touched)
+    .map(r => ({ sourceId: r.s.id, name: r.s.name, from: r.from, to: r.to, delta: r.delta }));
   const carryTotal = rows.reduce((s, r) => s + r.to, 0);
   const bigOnes = adjustments.filter(a => Math.abs(a.delta) >= BIG);
-  const step0Ok = income !== null && extrasValid;
+  const step0Ok = income !== null && extrasValid && (sources.length === 0 || salarySource !== '');
 
   const requestClose = () => { if (dirty && step < 2) setAskDiscard(true); else onClose(); };
 
   useEffect(() => {
     if (!open) return;
-    const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); requestClose(); }
-    };
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); requestClose(); } };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [open, dirty, step]);
@@ -130,11 +133,21 @@ const NewCycleWizard: React.FC<{
   if (!open) return null;
 
   const addExtra = () =>
-    setExtras(p => [...p, { id: 'x' + Date.now() + Math.random().toString(36).slice(2, 6), label: '', amountStr: '', sourceId: sources[0]?.id ?? '' }]);
+    setExtras(p => [...p, {
+      id: 'x' + Date.now() + Math.random().toString(36).slice(2, 6),
+      label: '', amountStr: '', sourceId: sources[0]?.id ?? '',
+    }]);
+
+  const matchAll = () => {
+    const next: Record<string, string> = {};
+    sources.forEach(s => { next[s.id] = String(trackerOf(s)); });
+    setReal(next);
+  };
 
   const confirm = () => {
     onConfirm({
       income: income ?? 0,
+      salarySourceId: salarySource,
       extras: extraRows.map(e => ({ id: e.id, label: e.label.trim(), amount: e.amount ?? 0, sourceId: e.sourceId })),
       adjustments,
       paydayDay: payday,
@@ -173,7 +186,7 @@ const NewCycleWizard: React.FC<{
           <ol className="mt-4 flex items-center gap-2">
             {steps.map((label, i) => (
               <li key={label} className="flex-1">
-                <div className={'h-1 rounded-full ' + (i <= step ? 'bg-accent-600' : 'bg-slate-200 dark:bg-slate-700')} />
+                <div className={'h-1 rounded-full transition-colors ' + (i <= step ? 'bg-accent-600' : 'bg-slate-200 dark:bg-slate-700')} />
                 <span className={'mt-1.5 block text-xs ' + (i === step ? 'text-slate-900 dark:text-slate-100 font-medium' : 'text-slate-400')}>
                   {i + 1}. {label}
                 </span>
@@ -194,12 +207,19 @@ const NewCycleWizard: React.FC<{
                 </p>
                 <input id="ncw-income" className={field + ' text-base tabular-nums'} inputMode="decimal" autoComplete="off"
                   value={incomeStr} onChange={e => setIncomeStr(e.target.value)} placeholder="7500000 or 7,5jt" />
-                <div className="mt-1.5 flex items-center justify-between text-xs">
+                <div className="mt-1.5 flex items-center justify-between gap-3 text-xs">
                   <span className="text-slate-400">Accepts 7500000, 7.500.000, 7,5jt</span>
                   <span className="font-medium tabular-nums text-slate-700 dark:text-slate-300">{income === null ? '—' : fmt(income)}</span>
                 </div>
                 {lastCycleIncome > 0 && income !== null && income !== lastCycleIncome && (
                   <div className="mt-2"><Diff delta={income - lastCycleIncome} /></div>
+                )}
+                {sources.length > 0 && (
+                  <select className={field + ' mt-3 sm:w-56'} value={salarySource}
+                    onChange={e => setSalarySource(e.target.value)} aria-label="Wallet wages arrive in">
+                    <option value="">Wages arrive in…</option>
+                    {sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
                 )}
               </div>
 
@@ -269,8 +289,7 @@ const NewCycleWizard: React.FC<{
                   Open each wallet and type what it <span className="text-slate-900 dark:text-slate-100 font-medium">actually</span> shows.
                   Leave a row blank to keep the tracker's number.
                 </p>
-                <button type="button" onClick={() => setReal(Object.fromEntries(sources.map(s => [s.id, String(trackerOf(s))])))}
-                  className={ghost + ' h-9 px-3 text-xs shrink-0'}><FiRefreshCw /> All match</button>
+                <button type="button" onClick={matchAll} className={ghost + ' h-9 px-3 text-xs shrink-0'}><FiRefreshCw /> All match</button>
               </div>
 
               {sources.length === 0 ? (
@@ -328,8 +347,10 @@ const NewCycleWizard: React.FC<{
           {step === 2 && (
             <div className="space-y-5">
               <div className="rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700">
-                <div className="px-4 py-3 flex items-center justify-between">
-                  <span className="text-sm text-slate-500 dark:text-slate-400">Wages</span>
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <span className="text-sm text-slate-500 dark:text-slate-400">
+                    Wages → {sources.find(s => s.id === salarySource)?.name ?? '—'}
+                  </span>
                   <span className="text-sm font-medium tabular-nums text-slate-900 dark:text-slate-100">{fmt(income ?? 0)}</span>
                 </div>
                 {extraRows.map(e => (

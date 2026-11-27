@@ -237,9 +237,9 @@ const AppContent: React.FC = () => {
       />
 
       <ReconcilePanel
-  sources={app.sources}
-  onApply={(id, name, balance) => app.handleEditSource(id, name, balance)}
-/>
+        sources={app.sources}
+        onApply={(id: string, name: string, balance: number) => app.handleEditSource(id, name, balance)}
+      />
 
       <NewCycleWizard
         open={cycleWizard}
