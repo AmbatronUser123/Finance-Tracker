@@ -23,6 +23,7 @@ import Sidebar, { navItems } from './components/Sidebar';
 import { useFinanceApp } from './hooks/useFinanceApp';
 import AppLock from './components/AppLock';
 import NewCycleWizard from './components/NewCycleWizard';
+import ReconcilePanel from './components/ReconcilePanel';
 
 const AppContent: React.FC = () => {
   const app = useFinanceApp();
@@ -234,6 +235,11 @@ const AppContent: React.FC = () => {
         category={app.viewingCategory}
         onClose={() => app.setViewingCategory(null)}
       />
+
+      <ReconcilePanel
+  sources={app.sources}
+  onApply={(id, name, balance) => app.handleEditSource(id, name, balance)}
+/>
 
       <NewCycleWizard
         open={cycleWizard}
