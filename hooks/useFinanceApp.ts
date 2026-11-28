@@ -462,6 +462,56 @@ export function useFinanceApp() {
     addToast({ type: 'success', message: `Payday set to the ${ordinal(d)}. Current cycle: ${formatCycleRange(start, getCycleEnd(start, d))}.` });
   }, [setPaydayDay, setCycleStart, addToast]);
 
+  const expectedCycleStart = paydayDay ? getCycleStart(todayKey(), paydayDay) : '';
+  const isCycleOutOfSync = Boolean(paydayDay && cycleStart && cycleStart !== expectedCycleStart);
+
+  // Syncs the active pay cycle date back to today without archiving or wiping transactions.
+  const handleSyncCycleToToday = useCallback(() => {
+    if (!paydayDay) {
+      addToast({ type: 'error', message: 'Set your payday first.' });
+      return;
+    }
+    const realStart = getCycleStart(todayKey(), paydayDay);
+    lastRolledTo.current = '';
+    setCycleStart(realStart);
+    addToast({
+      type: 'success',
+      message: `Pay cycle synced to today (${formatCycleRange(realStart, getCycleEnd(realStart, paydayDay))}).`,
+    });
+  }, [paydayDay, setCycleStart, addToast]);
+
+  // Clears expenses and income in the current cycle without advancing the cycle date or archiving.
+  const handleResetCurrentCycleData = useCallback(() => {
+    const ok = window.confirm(
+      'Reset all expenses and logged income in the current cycle?\n\nYour pay cycle dates, categories, sources, goals, and past reports will stay intact.'
+    );
+    if (!ok) return;
+
+    setCategories(prev => prev.map(c => ({ ...c, spent: 0, expenses: [] })));
+    setIncomes([]);
+    setIncome(0);
+    setCarryOver(0);
+    addToast({ type: 'info', message: 'Current cycle transactions and income cleared.' });
+  }, [setCategories, setIncomes, setIncome, setCarryOver, addToast]);
+
+  // Deletes an archived cycle report (with Undo).
+  const handleDeleteArchive = useCallback((monthKey: string) => {
+    const target = monthlyArchives.find(a => a.month === monthKey);
+    if (!target) return;
+
+    setMonthlyArchives(prev => prev.filter(a => a.month !== monthKey));
+    addToast({
+      type: 'info',
+      message: 'Archived report deleted.',
+      action: {
+        text: 'Undo',
+        onClick: () => {
+          setMonthlyArchives(prev => [...prev.filter(a => a.month !== target.month), target]);
+        },
+      },
+    });
+  }, [monthlyArchives, setMonthlyArchives, addToast]);
+
   // For when your salary arrives before the usual payday.
   const handleStartNextCycleNow = useCallback(() => {
     if (!paydayDay || !cycleStart) {
@@ -469,8 +519,16 @@ export function useFinanceApp() {
       return;
     }
     const today = todayKey();
+    const realCurrentStart = getCycleStart(today, paydayDay);
+    if (cycleStart > realCurrentStart) {
+      addToast({
+        type: 'error',
+        message: 'Your active pay cycle is already in the future. Sync it to today first.',
+      });
+      return;
+    }
     const next = getNextCycleStart(cycleStart, paydayDay);
-    const target = next > today ? next : getCycleStart(today, paydayDay);
+    const target = next > today ? next : realCurrentStart;
     if (target <= cycleStart) {
       addToast({ type: 'info', message: 'You are already in the latest pay cycle.' });
       return;
@@ -923,6 +981,7 @@ export function useFinanceApp() {
     pendingCycleStart, handleCompleteNewCycle, handleSkipNewCycleDetails, handleCancelNewCycle,
     showOnboarding, closeOnboarding, openOnboarding,
     effectiveIncome, totalExpenses, totalSavings, totalSourceBalance,
+    
     // handlers
     handleNavigation,
     handleAddExpense, handleEditExpense, handleDeleteExpense,
@@ -934,5 +993,9 @@ export function useFinanceApp() {
     handleSaveCategory, handleDeleteCategory, handleOpenModal,
     handleAllocationChange, handleAutoAdjustAllocation, handleViewCategory,
     handleExportData, handleImportData,
+    isCycleOutOfSync,
+    handleSyncCycleToToday,
+    handleResetCurrentCycleData,
+    handleDeleteArchive,
   };
 }

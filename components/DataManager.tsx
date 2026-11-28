@@ -1,5 +1,5 @@
 import React from 'react';
-import { FiUpload, FiDownload } from 'react-icons/fi';
+import { FiUpload, FiDownload, FiCalendar, FiRotateCcw, FiFastForward } from 'react-icons/fi';
 import Papa from 'papaparse';
 import { useToast } from '../contexts/ToastContext';
 
@@ -7,9 +7,19 @@ interface DataManagerProps {
   onImport: (data: any) => void;
   onExport: (format: 'json' | 'pdf' | 'csv') => void;
   onResetCurrentMonth?: () => void;
+  onResetCurrentCycleData?: () => void;
+  onSyncCycleToToday?: () => void;
+  isCycleOutOfSync?: boolean;
 }
 
-const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCurrentMonth }) => {
+const DataManager: React.FC<DataManagerProps> = ({
+  onImport,
+  onExport,
+  onResetCurrentMonth,
+  onResetCurrentCycleData,
+  onSyncCycleToToday,
+  isCycleOutOfSync = false,
+}) => {
   const { addToast } = useToast();
 
   const readJsonFile = (file: File) => {
@@ -42,8 +52,6 @@ const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCu
     const file = input.files?.[0];
     if (!file) return;
 
-    // Phones often report an empty or generic file type (e.g. for files saved from WhatsApp or a cloud drive),
-    // so go by the file name ending first.
     const name = file.name.toLowerCase();
     const isJson = name.endsWith('.json') || file.type === 'application/json';
     const isCsv = name.endsWith('.csv') || file.type === 'text/csv';
@@ -58,7 +66,7 @@ const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCu
             name: row.Category,
             planned: parseFloat(row.Planned),
             spent: parseFloat(row.Spent),
-            expenses: [], // CSV doesn't contain detailed expenses
+            expenses: [],
           }));
           onImport({ categories });
         },
@@ -66,7 +74,7 @@ const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCu
     } else {
       addToast({ type: 'error', message: 'Unsupported file. Please choose a .json or .csv file.' });
     }
-    input.value = ''; // so picking the same file again still works
+    input.value = '';
   };
 
   return (
@@ -92,21 +100,21 @@ const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCu
         <div className="space-y-4">
           <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100">Export Data</h3>
           <div className="flex flex-col space-y-3">
-            <button 
+            <button
               onClick={() => onExport('json')}
               className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-base font-semibold text-white bg-accent-600 rounded-lg shadow-sm hover:bg-accent-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent-500"
             >
               <FiDownload />
               Export as JSON
             </button>
-            <button 
+            <button
               onClick={() => onExport('pdf')}
               className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-base font-semibold text-white bg-red-600 rounded-lg shadow-sm hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
             >
               <FiDownload />
               Export as PDF
             </button>
-            <button 
+            <button
               onClick={() => onExport('csv')}
               className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-base font-semibold text-white bg-green-600 rounded-lg shadow-sm hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
             >
@@ -116,18 +124,59 @@ const DataManager: React.FC<DataManagerProps> = ({ onImport, onExport, onResetCu
           </div>
         </div>
 
-        {/* Maintenance Section */}
+        {/* Cycle & Reset Section */}
         <div className="space-y-4">
-          <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100">Maintenance</h3>
+          <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100">Cycle & Reset</h3>
           <div className="flex flex-col space-y-3">
-            <button
-              onClick={onResetCurrentMonth}
-              disabled={!onResetCurrentMonth}
-              className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-base font-semibold text-white bg-amber-600 rounded-lg shadow-sm hover:bg-amber-700 disabled:bg-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-amber-500"
-              title="Archive the current pay cycle and start the next one early"
-            >
-              Start Next Pay Cycle Now (Archive First)
-            </button>
+            {onSyncCycleToToday && (
+              <div>
+                <button
+                  onClick={onSyncCycleToToday}
+                  className={`flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-semibold text-white rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+                    isCycleOutOfSync
+                      ? 'bg-sky-600 hover:bg-sky-700 focus:ring-sky-500 ring-2 ring-sky-400/50'
+                      : 'bg-slate-600 hover:bg-slate-700 focus:ring-slate-500'
+                  }`}
+                >
+                  <FiCalendar />
+                  Sync Pay Cycle to Today
+                </button>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {isCycleOutOfSync
+                    ? 'Your active cycle date does not match today. Click to fix the date without touching data.'
+                    : 'Aligns the active pay cycle dates with today without archiving.'}
+                </p>
+              </div>
+            )}
+
+            {onResetCurrentCycleData && (
+              <div>
+                <button
+                  onClick={onResetCurrentCycleData}
+                  className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-semibold text-white bg-rose-600 rounded-lg shadow-sm hover:bg-rose-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-rose-500"
+                >
+                  <FiRotateCcw />
+                  Reset Current Cycle Data
+                </button>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Clears expenses & income in this cycle while keeping today&apos;s cycle dates.
+                </p>
+              </div>
+            )}
+
+            <div>
+              <button
+                onClick={onResetCurrentMonth}
+                disabled={!onResetCurrentMonth}
+                className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-semibold text-white bg-amber-600 rounded-lg shadow-sm hover:bg-amber-700 disabled:bg-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-amber-500"
+              >
+                <FiFastForward />
+                Start Next Pay Cycle Now
+              </button>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Archives this cycle into Reports and advances to next month&apos;s payday.
+              </p>
+            </div>
           </div>
         </div>
       </div>

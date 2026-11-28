@@ -147,10 +147,21 @@ const AppContent: React.FC = () => {
             onImport={app.handleImportData}
             onExport={app.handleExportData}
             onResetCurrentMonth={app.handleStartNextCycleNow}
+            onResetCurrentCycleData={app.handleResetCurrentCycleData}
+            onSyncCycleToToday={app.handleSyncCycleToToday}
+            isCycleOutOfSync={app.isCycleOutOfSync}
           />
         );
       case 'reports': {
-        return <ReportsView categories={app.categories} monthlyArchives={app.monthlyArchives} incomes={app.incomes} currentCycle={app.currentCycle} />;
+        return (
+          <ReportsView
+            categories={app.categories}
+            monthlyArchives={app.monthlyArchives}
+            incomes={app.incomes}
+            currentCycle={app.currentCycle}
+            onDeleteArchive={app.handleDeleteArchive}
+          />
+        );
       }
       default:
         return (
