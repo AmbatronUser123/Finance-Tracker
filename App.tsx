@@ -15,6 +15,7 @@ import DebtManager from './components/DebtManager';
 import SettingsPage from './components/SettingsPage';
 import Greeting from './components/Greeting';
 import Onboarding from './components/Onboarding';
+import NewCycleWizard from './components/NewCycleWizard';
 import { FiHelpCircle } from 'react-icons/fi';
 import IncomeInput from './components/IncomeInput';
 import IncomeHistory from './components/IncomeHistory';
@@ -22,13 +23,9 @@ import ReportsView from './components/ReportsView';
 import Sidebar, { navItems } from './components/Sidebar';
 import { useFinanceApp } from './hooks/useFinanceApp';
 import AppLock from './components/AppLock';
-import NewCycleWizard from './components/NewCycleWizard';
-import ReconcilePanel from './components/ReconcilePanel';
 
 const AppContent: React.FC = () => {
   const app = useFinanceApp();
-
-  const [cycleWizard, setCycleWizard] = React.useState(false);
 
   const renderView = (): React.ReactNode => {
     switch (app.currentView) {
@@ -53,6 +50,7 @@ const AppContent: React.FC = () => {
               goals={app.goals}
               sources={app.sources}
               sections={app.settings.dashboardSections}
+              onUpdateSourceBalance={app.handleEditSource}
             />
           </div>
         );
@@ -148,7 +146,7 @@ const AppContent: React.FC = () => {
           <DataManager
             onImport={app.handleImportData}
             onExport={app.handleExportData}
-            onResetCurrentMonth={() => setCycleWizard(true)}
+            onResetCurrentMonth={app.handleStartNextCycleNow}
           />
         );
       case 'reports': {
@@ -231,37 +229,22 @@ const AppContent: React.FC = () => {
         <Onboarding onClose={app.closeOnboarding} onGoTo={app.handleNavigation} />
       )}
 
+      {app.pendingCycleStart && (
+        <NewCycleWizard
+          newStart={app.pendingCycleStart}
+          paydayDay={app.paydayDay}
+          sources={app.sources}
+          categories={app.categories}
+          incomes={app.incomes}
+          onComplete={app.handleCompleteNewCycle}
+          onSkip={app.handleSkipNewCycleDetails}
+          onCancel={app.handleCancelNewCycle}
+        />
+      )}
+
       <CategoryDetailModal
         category={app.viewingCategory}
         onClose={() => app.setViewingCategory(null)}
-      />
-
-      <ReconcilePanel
-        sources={app.sources}
-        onApply={(id: string, name: string, balance: number) => app.handleEditSource(id, name, balance)}
-      />
-
-      <NewCycleWizard
-        open={cycleWizard}
-        onClose={() => setCycleWizard(false)}
-        sources={app.sources}
-        lastCycleIncome={app.cycleIncome}
-        paydayDay={app.paydayDay}
-          onConfirm={(r) => {
-            r.adjustments.forEach(a => app.handleEditSource(a.sourceId, a.name, a.to));
-            app.handleSetPayday(r.paydayDay);
-            app.handleStartNextCycleNow();
-
-            const today = new Date().toISOString().slice(0, 10);
-            const salaryTo = (r as unknown as { salarySourceId?: string }).salarySourceId;
-            if (r.income > 0 && salaryTo) {
-              app.handleAddIncome({ amount: r.income, sourceId: salaryTo, description: 'Gaji', date: today });
-            }
-            r.extras.forEach(e =>
-              app.handleAddIncome({ amount: e.amount, sourceId: e.sourceId, description: e.label, date: today })
-            );
-            setCycleWizard(false);
-          }}
       />
 
     </div>

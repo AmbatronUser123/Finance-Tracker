@@ -1,442 +1,229 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  FiX, FiArrowLeft, FiCheck, FiPlus, FiTrash2,
-  FiAlertTriangle, FiRefreshCw, FiTrendingUp, FiTrendingDown, FiCalendar,
-} from 'react-icons/fi';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Category, Income, TransactionSource } from '../types';
+import { formatMoney } from '../src/utils/currency';
+import { formatCycleRange, getCycleEnd } from '../src/utils/payCycle';
 
-export type WizardSource = { id: string; name: string; balance?: number; saldo?: number };
-export type ExtraIncome = { id: string; label: string; amount: number; sourceId: string };
-export type Adjustment = { sourceId: string; name: string; from: number; to: number; delta: number };
-export type NewCycleResult = {
-  income: number;
-  salarySourceId: string;
-  extras: ExtraIncome[];
-  adjustments: Adjustment[];
+interface NewCycleWizardProps {
+  newStart: string;       // first day of the new cycle ('YYYY-MM-DD')
   paydayDay: number;
-  totalIn: number;
-  carryTotal: number;
-};
-
-const fmt = (n: number) => 'Rp' + Math.round(n).toLocaleString('id-ID');
-const trackerOf = (s: WizardSource) => Number(s.balance ?? s.saldo ?? 0);
-const BIG = 50000;
-
-function parseAmount(raw: string): number | null {
-  if (!raw || !raw.trim()) return null;
-  let s = raw.toLowerCase().replace(/rp/g, '').replace(/\s/g, '');
-  let mult = 1;
-  const m = s.match(/(jt|juta|rb|ribu|k|m)$/);
-  if (m) {
-    const u = m[1];
-    mult = u === 'jt' || u === 'juta' || u === 'm' ? 1000000 : 1000;
-    s = s.slice(0, -u.length);
-  }
-  s = s.replace(/[^\d.,-]/g, '');
-  if (!s) return null;
-  if (mult > 1) s = s.replace(/\./g, '').replace(',', '.');
-  else if (s.includes(',') && s.includes('.')) s = s.replace(/\./g, '').replace(',', '.');
-  else if (s.includes('.')) {
-    const p = s.split('.');
-    s = p.length > 2 || (p[1] && p[1].length === 3) ? s.replace(/\./g, '') : s.replace(',', '.');
-  } else s = s.replace(',', '.');
-  const n = Number(s) * mult;
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.round(n);
+  sources: TransactionSource[];
+  categories: Category[];
+  incomes: Income[];
+  onComplete: (input: {
+    balances: Record<string, number>;
+    counted: Record<string, boolean>;
+    incomes: { description: string; amount: number; sourceId: string }[];
+  }) => void;
+  onSkip: () => void;
+  onCancel: () => void;
 }
 
-const field =
-  'h-11 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/20 transition';
-const btn = 'h-11 px-4 rounded-lg text-sm font-medium transition disabled:opacity-40 disabled:cursor-not-allowed';
-const primary = btn + ' bg-accent-600 text-white hover:bg-accent-700 inline-flex items-center justify-center gap-2';
-const ghost = btn + ' border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2';
+interface IncomeRow {
+  description: string;
+  amount: string;
+  sourceId: string;
+}
 
-const Diff: React.FC<{ delta: number }> = ({ delta }) => {
-  if (delta === 0) return <span className="text-xs text-slate-400">matches</span>;
-  const up = delta > 0;
-  return (
-    <span className={'inline-flex items-center gap-1 text-xs font-medium tabular-nums ' + (up ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
-      {up ? <FiTrendingUp /> : <FiTrendingDown />}
-      {up ? '+' : '−'}{fmt(Math.abs(delta))}
-    </span>
-  );
+const fieldClass =
+  'w-full p-2 bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none';
+const labelClass = 'block mb-1 text-xs text-slate-500 dark:text-slate-400';
+const sectionTitle = 'text-base font-semibold text-slate-900 dark:text-slate-100';
+
+const toNumber = (value: string) => {
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : NaN;
 };
 
-const NewCycleWizard: React.FC<{
-  open: boolean;
-  onClose: () => void;
-  sources: WizardSource[];
-  lastCycleIncome: number;
-  paydayDay?: number;
-  onConfirm: (r: NewCycleResult) => void;
-}> = ({ open, onClose, sources, lastCycleIncome, paydayDay = 1, onConfirm }) => {
-  const [step, setStep] = useState(0);
-  const [incomeStr, setIncomeStr] = useState('');
-  const [salarySource, setSalarySource] = useState('');
-  const [payday, setPayday] = useState(paydayDay);
-  const [extras, setExtras] = useState<{ id: string; label: string; amountStr: string; sourceId: string }[]>([]);
-  const [real, setReal] = useState<Record<string, string>>({});
-  const [askDiscard, setAskDiscard] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
+const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, paydayDay, sources, categories, incomes, onComplete, onSkip, onCancel }) => {
+  // What the app expects each source to hold: its balance minus what you logged as spent from it this cycle
+  const expected = useMemo(() => {
+    const spent: Record<string, number> = {};
+    categories.forEach(c => c.expenses.forEach(e => {
+      spent[e.sourceId] = (spent[e.sourceId] || 0) + e.amount;
+    }));
+    return Object.fromEntries(sources.map(s => [s.id, (s.balance || 0) - (spent[s.id] || 0)])) as Record<string, number>;
+  }, [sources, categories]);
 
-  useEffect(() => {
-    if (!open) return;
-    setStep(0);
-    setIncomeStr(lastCycleIncome ? String(lastCycleIncome) : '');
-    setSalarySource('');
-    setPayday(paydayDay);
-    setExtras([]);
-    setReal({});
-    setAskDiscard(false);
-  }, [open, lastCycleIncome, paydayDay]);
-
-  const income = parseAmount(incomeStr);
-  const dirty =
-    incomeStr !== String(lastCycleIncome || '') ||
-    salarySource !== '' ||
-    extras.length > 0 ||
-    Object.values(real).some(v => v !== '');
-
-  const extraRows = useMemo(() => extras.map(e => ({ ...e, amount: parseAmount(e.amountStr) })), [extras]);
-  const extrasValid = extraRows.every(e => e.label.trim() !== '' && e.amount !== null && e.sourceId !== '');
-  const extrasTotal = extraRows.reduce((s, e) => s + (e.amount ?? 0), 0);
-  const totalIn = (income ?? 0) + extrasTotal;
-
-  const rows = useMemo(
-    () => sources.map(s => {
-      const from = trackerOf(s);
-      const raw = real[s.id] ?? '';
-      const parsed = raw === '' ? null : parseAmount(raw);
-      const to = parsed === null ? from : parsed;
-      return { s, from, raw, parsed, to, delta: to - from, touched: raw !== '' && parsed !== null && parsed !== from };
-    }),
-    [sources, real]
+  const [balances, setBalances] = useState<Record<string, string>>(() =>
+    Object.fromEntries(sources.map(s => [s.id, String(Math.round(expected[s.id]))]))
   );
-
-  const adjustments: Adjustment[] = rows
-    .filter(r => r.touched)
-    .map(r => ({ sourceId: r.s.id, name: r.s.name, from: r.from, to: r.to, delta: r.delta }));
-  const carryTotal = rows.reduce((s, r) => s + r.to, 0);
-  const bigOnes = adjustments.filter(a => Math.abs(a.delta) >= BIG);
-  const step0Ok = income !== null && extrasValid && (sources.length === 0 || salarySource !== '');
-
-  const requestClose = () => { if (dirty && step < 2) setAskDiscard(true); else onClose(); };
+  const [counted, setCounted] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(sources.map(s => [s.id, true]))
+  );
+  const [rows, setRows] = useState<IncomeRow[]>(() => {
+    const lastSource = incomes[0] && sources.some(s => s.id === incomes[0].sourceId) ? incomes[0].sourceId : sources[0]?.id ?? '';
+    return [{ description: 'Salary', amount: '', sourceId: lastSource }];
+  });
 
   useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); requestClose(); } };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [open, dirty, step]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
 
-  useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0; }, [step]);
+  const balancesValid = sources.every(s => !Number.isNaN(toNumber(balances[s.id])));
+  const carryTotal = sources.reduce((sum, s) => sum + (counted[s.id] && !Number.isNaN(toNumber(balances[s.id])) ? toNumber(balances[s.id]) : 0), 0);
+  const incomeTotal = rows.reduce((sum, r) => sum + (toNumber(r.amount) > 0 ? toNumber(r.amount) : 0), 0);
+  const unexplained = sources.reduce((sum, s) => sum + (Number.isNaN(toNumber(balances[s.id])) ? 0 : toNumber(balances[s.id]) - expected[s.id]), 0);
 
-  if (!open) return null;
+  const updateRow = (index: number, patch: Partial<IncomeRow>) =>
+    setRows(prev => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const removeRow = (index: number) =>
+    setRows(prev => (prev.length === 1 ? [{ description: '', amount: '', sourceId: prev[0].sourceId }] : prev.filter((_, i) => i !== index)));
+  const addRow = () => setRows(prev => [...prev, { description: '', amount: '', sourceId: prev[prev.length - 1]?.sourceId ?? sources[0]?.id ?? '' }]);
 
-  const addExtra = () =>
-    setExtras(p => [...p, {
-      id: 'x' + Date.now() + Math.random().toString(36).slice(2, 6),
-      label: '', amountStr: '', sourceId: sources[0]?.id ?? '',
-    }]);
-
-  const matchAll = () => {
-    const next: Record<string, string> = {};
-    sources.forEach(s => { next[s.id] = String(trackerOf(s)); });
-    setReal(next);
-  };
-
-  const confirm = () => {
-    onConfirm({
-      income: income ?? 0,
-      salarySourceId: salarySource,
-      extras: extraRows.map(e => ({ id: e.id, label: e.label.trim(), amount: e.amount ?? 0, sourceId: e.sourceId })),
-      adjustments,
-      paydayDay: payday,
-      totalIn,
-      carryTotal,
+  const start = () => {
+    if (!balancesValid) return;
+    onComplete({
+      balances: Object.fromEntries(sources.map(s => [s.id, toNumber(balances[s.id])])),
+      counted,
+      incomes: rows
+        .filter(r => toNumber(r.amount) > 0)
+        .map(r => ({ description: r.description, amount: toNumber(r.amount), sourceId: r.sourceId })),
     });
   };
 
-  const steps = ['Money in', 'Carryover', 'Review'];
-
   return (
-    <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4">
-      <style>{`
-        .ncw-scroll::-webkit-scrollbar{width:10px}
-        .ncw-scroll::-webkit-scrollbar-track{background:transparent}
-        .ncw-scroll::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px;border:3px solid transparent;background-clip:content-box}
-        .ncw-scroll::-webkit-scrollbar-thumb:hover{background:#94a3b8;background-clip:content-box}
-        .dark .ncw-scroll::-webkit-scrollbar-thumb{background:#334155;background-clip:content-box}
-        .dark .ncw-scroll::-webkit-scrollbar-thumb:hover{background:#475569;background-clip:content-box}
-      `}</style>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-cycle-title"
+        className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-800 shadow-xl p-6 space-y-6"
+      >
+        <div>
+          <h2 id="new-cycle-title" className="text-xl font-semibold text-slate-900 dark:text-slate-100">Start your new pay cycle</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {formatCycleRange(newStart, getCycleEnd(newStart, paydayDay), true)}. Your current cycle will be archived and stays in Reports.
+          </p>
+        </div>
 
-      <div role="dialog" aria-modal="true" aria-label="Start a new pay cycle"
-        className="w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden">
-
-        <header className="shrink-0 px-5 pt-5 pb-4 border-b border-slate-200 dark:border-slate-700">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Start a new cycle</h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400">Confirm what came in, then match your wallets to real life.</p>
-            </div>
-            <button type="button" onClick={requestClose} aria-label="Close"
-              className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-600 dark:hover:text-slate-200">
-              <FiX className="w-5 h-5" />
-            </button>
+        {/* 1. Carried over */}
+        <div className="space-y-3">
+          <div>
+            <h3 className={sectionTitle}>1. Money carried over</h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Type what is really in each source right now, before this cycle's income. Untick a source (like savings) to keep it out of this cycle's budget.
+            </p>
           </div>
-          <ol className="mt-4 flex items-center gap-2">
-            {steps.map((label, i) => (
-              <li key={label} className="flex-1">
-                <div className={'h-1 rounded-full transition-colors ' + (i <= step ? 'bg-accent-600' : 'bg-slate-200 dark:bg-slate-700')} />
-                <span className={'mt-1.5 block text-xs ' + (i === step ? 'text-slate-900 dark:text-slate-100 font-medium' : 'text-slate-400')}>
-                  {i + 1}. {label}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </header>
-
-        <div ref={bodyRef} className="ncw-scroll flex-1 overflow-y-auto px-5 py-5">
-          {step === 0 && (
-            <div className="space-y-6">
-              <div>
-                <label htmlFor="ncw-income" className="block text-sm font-medium text-slate-900 dark:text-slate-100">
-                  Wages for this cycle
-                </label>
-                <p className="mt-0.5 mb-2 text-xs text-slate-500 dark:text-slate-400">
-                  Last cycle: {fmt(lastCycleIncome)}. Change it if you got a raise or a different amount.
-                </p>
-                <input id="ncw-income" className={field + ' text-base tabular-nums'} inputMode="decimal" autoComplete="off"
-                  value={incomeStr} onChange={e => setIncomeStr(e.target.value)} placeholder="7500000 or 7,5jt" />
-                <div className="mt-1.5 flex items-center justify-between gap-3 text-xs">
-                  <span className="text-slate-400">Accepts 7500000, 7.500.000, 7,5jt</span>
-                  <span className="font-medium tabular-nums text-slate-700 dark:text-slate-300">{income === null ? '—' : fmt(income)}</span>
-                </div>
-                {lastCycleIncome > 0 && income !== null && income !== lastCycleIncome && (
-                  <div className="mt-2"><Diff delta={income - lastCycleIncome} /></div>
-                )}
-                {sources.length > 0 && (
-                  <select className={field + ' mt-3 sm:w-56'} value={salarySource}
-                    onChange={e => setSalarySource(e.target.value)} aria-label="Wallet wages arrive in">
-                    <option value="">Wages arrive in…</option>
-                    {sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
-                )}
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-3">
-                  <label className="text-sm font-medium text-slate-900 dark:text-slate-100">Other money coming in</label>
-                  <button type="button" onClick={addExtra} className={ghost + ' h-9 px-3 text-xs'}><FiPlus /> Add</button>
-                </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Bonus, freelance, THR, refund — anything on top of wages.</p>
-
-                {extras.length === 0 ? (
-                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 dark:border-slate-700 px-3 py-4 text-center text-xs text-slate-400">
-                    Nothing extra this cycle.
-                  </p>
-                ) : (
-                  <ul className="mt-3 space-y-3">
-                    {extras.map((e, i) => {
-                      const parsed = parseAmount(e.amountStr);
-                      return (
-                        <li key={e.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3">
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <input className={field + ' sm:flex-1'} placeholder="Label (e.g. Freelance)" value={e.label}
-                              onChange={ev => setExtras(p => p.map((x, j) => j === i ? { ...x, label: ev.target.value } : x))} />
-                            <input className={field + ' sm:w-36 tabular-nums'} inputMode="decimal" placeholder="500rb" value={e.amountStr}
-                              onChange={ev => setExtras(p => p.map((x, j) => j === i ? { ...x, amountStr: ev.target.value } : x))} />
-                            <select className={field + ' sm:w-36'} value={e.sourceId}
-                              onChange={ev => setExtras(p => p.map((x, j) => j === i ? { ...x, sourceId: ev.target.value } : x))}>
-                              <option value="">Into…</option>
-                              {sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                            </select>
-                            <button type="button" aria-label="Remove" onClick={() => setExtras(p => p.filter((_, j) => j !== i))}
-                              className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 hover:text-red-600 hover:border-red-300">
-                              <FiTrash2 />
-                            </button>
-                          </div>
-                          {e.amountStr !== '' && (
-                            <p className="mt-1.5 text-xs text-slate-400 tabular-nums">{parsed === null ? 'Not a valid amount' : fmt(parsed)}</p>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="ncw-payday" className="flex items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <FiCalendar className="text-slate-400" /> Payday
-                </label>
-                <p className="mt-0.5 mb-2 text-xs text-slate-500 dark:text-slate-400">Move it if payday lands earlier or later this month.</p>
-                <select id="ncw-payday" className={field + ' sm:w-40'} value={payday} onChange={e => setPayday(Number(e.target.value))}>
-                  {Array.from({ length: 31 }, (_, i) => i + 1).map(d => <option key={d} value={d}>Day {d}</option>)}
-                </select>
-              </div>
-
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 px-4 py-3 flex items-center justify-between">
-                <span className="text-sm text-slate-500 dark:text-slate-400">Total coming in</span>
-                <span className="text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">{fmt(totalIn)}</span>
-              </div>
-            </div>
-          )}
-
-          {step === 1 && (
-            <div className="space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Open each wallet and type what it <span className="text-slate-900 dark:text-slate-100 font-medium">actually</span> shows.
-                  Leave a row blank to keep the tracker's number.
-                </p>
-                <button type="button" onClick={matchAll} className={ghost + ' h-9 px-3 text-xs shrink-0'}><FiRefreshCw /> All match</button>
-              </div>
-
-              {sources.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 px-3 py-6 text-center text-sm text-slate-400">
-                  No sources yet — add one in Sources first.
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {rows.map(r => (
-                    <li key={r.s.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                        <div className="sm:flex-1 min-w-0">
-                          <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">{r.s.name}</div>
-                          <div className="text-xs text-slate-400 tabular-nums">Tracker: {fmt(r.from)}</div>
-                        </div>
-                        <div className="sm:w-44">
-                          <input className={field + ' tabular-nums'} inputMode="decimal" autoComplete="off"
-                            aria-label={'Real balance for ' + r.s.name} placeholder={String(r.from)}
-                            value={r.raw} onChange={e => setReal(p => ({ ...p, [r.s.id]: e.target.value }))} />
-                        </div>
-                        <div className="sm:w-28 sm:text-right">
-                          {r.raw !== '' && r.parsed === null
-                            ? <span className="text-xs text-red-600 dark:text-red-400">Invalid</span>
-                            : <Diff delta={r.delta} />}
-                        </div>
+          {sources.length === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">You have no sources yet. Add one on the Sources page.</p>
+          ) : (
+            <div className="space-y-3">
+              {sources.map(s => {
+                const value = toNumber(balances[s.id]);
+                const diff = Number.isNaN(value) ? 0 : value - expected[s.id];
+                return (
+                  <div key={s.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-slate-100">{s.name}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">The app expects {formatMoney(expected[s.id])}</p>
                       </div>
-                      {r.touched && Math.abs(r.delta) >= BIG && (
-                        <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
-                          <FiAlertTriangle className="mt-0.5 shrink-0" />
-                          Big gap — worth checking for a missed transfer or fee before you continue.
+                      <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={counted[s.id]}
+                          onChange={(e) => setCounted(prev => ({ ...prev, [s.id]: e.target.checked }))}
+                          className="h-4 w-4 rounded border-slate-300 text-accent-600 focus:ring-accent-500"
+                        />
+                        Count in budget
+                      </label>
+                    </div>
+                    <div className="mt-2">
+                      <label className={labelClass} htmlFor={`bal-${s.id}`}>Actual balance now</label>
+                      <input
+                        id={`bal-${s.id}`}
+                        type="number"
+                        value={balances[s.id]}
+                        onChange={(e) => setBalances(prev => ({ ...prev, [s.id]: e.target.value }))}
+                        className={fieldClass}
+                      />
+                      {Math.abs(diff) >= 1 && (
+                        <p className="mt-1 text-xs text-amber-600 dark:text-amber-300">
+                          {diff > 0 ? '+' : '-'}{formatMoney(Math.abs(diff))} compared with what the app expected
                         </p>
                       )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 px-4 py-3 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-slate-500 dark:text-slate-400">Carrying into the new cycle</span>
-                  <span className="text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">{fmt(carryTotal)}</span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Adjustments to record</span>
-                  <span className="tabular-nums text-slate-500 dark:text-slate-400">{adjustments.length}</span>
-                </div>
-              </div>
-
-              <p className="text-xs text-slate-400">
-                Wallet balances are never reset by a cycle. Only budgets restart — your money carries over.
-              </p>
-            </div>
-          )}
-
-          {step === 2 && (
-            <div className="space-y-5">
-              <div className="rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700">
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
-                  <span className="text-sm text-slate-500 dark:text-slate-400">
-                    Wages → {sources.find(s => s.id === salarySource)?.name ?? '—'}
-                  </span>
-                  <span className="text-sm font-medium tabular-nums text-slate-900 dark:text-slate-100">{fmt(income ?? 0)}</span>
-                </div>
-                {extraRows.map(e => (
-                  <div key={e.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                    <span className="text-sm text-slate-500 dark:text-slate-400 truncate">
-                      {e.label} → {sources.find(s => s.id === e.sourceId)?.name ?? '—'}
-                    </span>
-                    <span className="text-sm font-medium tabular-nums text-slate-900 dark:text-slate-100">{fmt(e.amount ?? 0)}</span>
+                    </div>
                   </div>
-                ))}
-                <div className="px-4 py-3 flex items-center justify-between bg-slate-50 dark:bg-slate-900/60">
-                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100">Total in</span>
-                  <span className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">{fmt(totalIn)}</span>
-                </div>
-                <div className="px-4 py-3 flex items-center justify-between">
-                  <span className="text-sm text-slate-500 dark:text-slate-400">Payday</span>
-                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100">Day {payday}</span>
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-sm font-medium text-slate-900 dark:text-slate-100">Balance adjustments</h3>
-                {adjustments.length === 0 ? (
-                  <p className="mt-2 rounded-lg border border-dashed border-slate-200 dark:border-slate-700 px-3 py-4 text-center text-xs text-slate-400">
-                    Every wallet matches the tracker. Nothing to adjust.
-                  </p>
-                ) : (
-                  <>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      Each gap is saved as a visible Adjustment entry — nothing is overwritten silently.
-                    </p>
-                    <ul className="mt-2 rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700">
-                      {adjustments.map(a => (
-                        <li key={a.sourceId} className="px-4 py-3 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-sm text-slate-900 dark:text-slate-100 truncate">{a.name}</div>
-                            <div className="text-xs text-slate-400 tabular-nums">{fmt(a.from)} → {fmt(a.to)}</div>
-                          </div>
-                          <Diff delta={a.delta} />
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-
-              {bigOnes.length > 0 && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
-                  <FiAlertTriangle className="mt-0.5 shrink-0" />
-                  <span>{bigOnes.length} adjustment{bigOnes.length > 1 ? 's are' : ' is'} larger than {fmt(BIG)}. They'll still be recorded and stay visible in your history.</span>
-                </div>
+                );
+              })}
+              {Math.abs(unexplained) >= 1 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  In total your real balances are {formatMoney(Math.abs(unexplained))} {unexplained > 0 ? 'higher' : 'lower'} than the app expected.
+                  {unexplained < 0 ? ' That usually means some spending or fees were never logged.' : ' That usually means some income or a transfer was never logged.'}
+                </p>
               )}
-
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 px-4 py-3 flex items-center justify-between">
-                <span className="text-sm text-slate-500 dark:text-slate-400">Starting balance next cycle</span>
-                <span className="text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">{fmt(carryTotal + totalIn)}</span>
-              </div>
             </div>
           )}
         </div>
 
-        <footer className="shrink-0 border-t border-slate-200 dark:border-slate-700 px-5 py-4">
-          {askDiscard ? (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-              <span className="text-sm text-slate-600 dark:text-slate-300 flex-1">Discard what you entered?</span>
-              <div className="flex gap-2">
-                <button type="button" className={ghost} onClick={() => setAskDiscard(false)}>Keep editing</button>
-                <button type="button" className={btn + ' bg-red-600 text-white hover:bg-red-700'} onClick={onClose}>Discard</button>
+        {/* 2. Income */}
+        {sources.length > 0 && (
+          <div className="space-y-3">
+            <div>
+              <h3 className={sectionTitle}>2. Income for this cycle</h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Add your wages, including a raise or any other income you already received. You can leave this empty and add income later.
+              </p>
+            </div>
+            {rows.map((row, index) => (
+              <div key={index} className="grid grid-cols-1 sm:grid-cols-[1fr_9rem_9rem_auto] gap-2 items-end">
+                <div>
+                  <label className={labelClass} htmlFor={`inc-desc-${index}`}>Description</label>
+                  <input id={`inc-desc-${index}`} value={row.description} onChange={(e) => updateRow(index, { description: e.target.value })} placeholder="e.g. Salary" className={fieldClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor={`inc-amount-${index}`}>Amount</label>
+                  <input id={`inc-amount-${index}`} type="number" min="0" value={row.amount} onChange={(e) => updateRow(index, { amount: e.target.value })} placeholder="0" className={fieldClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor={`inc-source-${index}`}>Paid into</label>
+                  <select id={`inc-source-${index}`} value={row.sourceId} onChange={(e) => updateRow(index, { sourceId: e.target.value })} className={fieldClass}>
+                    {sources.map(s => (<option key={s.id} value={s.id}>{s.name}</option>))}
+                  </select>
+                </div>
+                <button type="button" onClick={() => removeRow(index)} aria-label="Remove this income" className="p-2 text-slate-500 hover:text-red-500">✕</button>
               </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              {step > 0
-                ? <button type="button" className={ghost} onClick={() => setStep(s => s - 1)}><FiArrowLeft /> Back</button>
-                : <button type="button" className={ghost} onClick={requestClose}>Cancel</button>}
-              <span className="flex-1" />
-              {step < 2 ? (
-                <button type="button" className={primary} disabled={step === 0 && !step0Ok} onClick={() => setStep(s => s + 1)}>
-                  Continue
-                </button>
-              ) : (
-                <button type="button" className={primary} onClick={confirm}><FiCheck /> Start cycle</button>
-              )}
-            </div>
-          )}
-        </footer>
+            ))}
+            <button type="button" onClick={addRow} className="text-sm font-medium text-accent-600 dark:text-accent-300 hover:underline">
+              + Add another income
+            </button>
+          </div>
+        )}
+
+        {/* Summary */}
+        <div className="rounded-lg bg-slate-50 dark:bg-slate-700/50 p-3 text-sm text-slate-700 dark:text-slate-200 space-y-1">
+          <p>Carried over: <span className="font-semibold">{formatMoney(carryTotal)}</span></p>
+          <p>New income: <span className="font-semibold">{formatMoney(incomeTotal)}</span></p>
+          <p>Budget for this cycle: <span className="font-semibold">{formatMoney(carryTotal + incomeTotal)}</span></p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-3">
+            <button type="button" onClick={onCancel} className="px-3 py-2 text-sm text-slate-600 dark:text-slate-300 hover:underline">
+              Not now
+            </button>
+            <button
+              type="button"
+              onClick={onSkip}
+              title="The app works out the carry-over itself and leaves your source balances as they are"
+              className="px-3 py-2 text-sm text-slate-600 dark:text-slate-300 hover:underline"
+            >
+              Skip details
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={start}
+            disabled={!balancesValid}
+            className="px-5 py-2 rounded-lg bg-accent-600 text-white text-sm font-semibold hover:bg-accent-700 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent-400"
+          >
+            Start new cycle
+          </button>
+        </div>
       </div>
     </div>
   );

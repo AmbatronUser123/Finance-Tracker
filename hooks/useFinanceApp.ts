@@ -92,6 +92,8 @@ export function useFinanceApp() {
   const [carryOver, setCarryOver] = useLocalStorage<number>('carryOver', 0);
   const [monthlyArchives, setMonthlyArchives] = useLocalStorage<MonthlyArchive[]>('monthlyArchives', []);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // When set, the "New pay cycle" screen is shown for the cycle starting on this date.
+  const [pendingCycleStart, setPendingCycleStart] = useState<string | null>(null);
 
   // ---- First-run guide ---------------------------------------------------------
   // There is no login, so "new device" means "this browser has no saved data yet".
@@ -397,34 +399,34 @@ export function useFinanceApp() {
   }, [paydayDay, cycleStart]);
 
   const archiveCycleAndStartNew = useCallback((newStart: string) => {
-  if (!cycleStart) return;
-  const leftover = sources.reduce((sum, s) => sum + Number(s.balance ?? 0), 0);
-  const archive: MonthlyArchive = {
-    month: cycleStart,
-    cycleStart,
-    cycleEnd: getDayBefore(newStart),
-    carriedIn: carryOver,
-    income: effectiveIncome,
-    categories: categories.map(c => ({ ...c })),
-    goals: goals.map(g => ({ ...g })),
-    sources: sources.map(s => ({ ...s })),
-    incomes: incomes.map(i => ({ ...i })),
-  };
-  setMonthlyArchives(prev => [...prev.filter(a => a.month !== archive.month), archive]);
-  setCategories(prev => prev.map(c => ({ ...c, spent: 0, expenses: [] })));
-  setIncomes([]);  // ← ADD THIS LINE
-  setIncome(0);
-  setCarryOver(leftover);
-  setCycleStart(newStart);
-  const range = paydayDay ? formatCycleRange(newStart, getCycleEnd(newStart, paydayDay)) : '';
-  addToast({
-    type: 'info',
-    message: leftover === 0
-      ? `New pay cycle started (${range}).`
-      : `New pay cycle started (${range}). ${formatRupiah(Math.abs(leftover))} ${leftover > 0 ? 'carried over' : 'overspent was deducted'}.`,
-  });
-}, [cycleStart, effectiveIncome, totalExpenses, carryOver, categories, goals, sources, incomes, paydayDay,
-    setMonthlyArchives, setCategories, setIncomes, setIncome, setCarryOver, setCycleStart, addToast]);
+    if (!cycleStart) return;
+    const leftover = effectiveIncome - totalExpenses;
+    const archive: MonthlyArchive = {
+      month: cycleStart, // unique key for this cycle (its start date)
+      cycleStart,
+      cycleEnd: getDayBefore(newStart),
+      carriedIn: carryOver,
+      income: effectiveIncome,
+      categories: categories.map(c => ({ ...c })),
+      goals: goals.map(g => ({ ...g })),
+      sources: sources.map(s => ({ ...s })),
+      incomes: incomes.map(i => ({ ...i })),
+    };
+    setMonthlyArchives(prev => [...prev.filter(a => a.month !== archive.month), archive]);
+    setCategories(prev => prev.map(c => ({ ...c, spent: 0, expenses: [] })));
+    setIncomes([]);
+    setIncome(0);
+    setCarryOver(leftover);
+    setCycleStart(newStart);
+    const range = paydayDay ? formatCycleRange(newStart, getCycleEnd(newStart, paydayDay)) : '';
+    addToast({
+      type: 'info',
+      message: leftover === 0
+        ? `New pay cycle started (${range}).`
+        : `New pay cycle started (${range}). ${formatRupiah(Math.abs(leftover))} ${leftover > 0 ? 'carried over' : 'overspent was deducted'}.`,
+    });
+  }, [cycleStart, effectiveIncome, totalExpenses, carryOver, categories, goals, sources, incomes, paydayDay,
+      setMonthlyArchives, setCategories, setIncomes, setIncome, setCarryOver, setCycleStart, addToast]);
 
   // Remembers the last cycle we rolled into, so the same rollover can never run twice.
   const lastRolledTo = React.useRef('');
@@ -440,13 +442,13 @@ export function useFinanceApp() {
       }
       if (cycleStart < current && lastRolledTo.current !== current) {
         lastRolledTo.current = current;
-        archiveCycleAndStartNew(current);
+        setPendingCycleStart(current); // asks for your wages and balances first (see NewCycleWizard)
       }
     };
     check();
     window.addEventListener('focus', check);
     return () => window.removeEventListener('focus', check);
-  }, [paydayDay, cycleStart, archiveCycleAndStartNew, setCycleStart]);
+  }, [paydayDay, cycleStart, setCycleStart]);
 
   const handleSetPayday = useCallback((day: number) => {
     const d = Math.round(day);
@@ -473,11 +475,70 @@ export function useFinanceApp() {
       addToast({ type: 'info', message: 'You are already in the latest pay cycle.' });
       return;
     }
-    const ok = window.confirm('Start the next pay cycle now?\n\nThe current cycle will be archived and any leftover money will carry over.');
-    if (!ok) return;
     lastRolledTo.current = target;
-    archiveCycleAndStartNew(target);
-  }, [paydayDay, cycleStart, archiveCycleAndStartNew, addToast]);
+    setPendingCycleStart(target);
+  }, [paydayDay, cycleStart, addToast]);
+
+  // Finish starting the new cycle with the details you typed in the "New pay cycle" screen.
+  const handleCompleteNewCycle = (input: {
+    balances: Record<string, number>;   // what is really in each source right now (before this cycle's income)
+    counted: Record<string, boolean>;   // which sources count towards the budget's carried-over money
+    incomes: { description: string; amount: number; sourceId: string }[];
+  }) => {
+    const newStart = pendingCycleStart;
+    if (!newStart || !cycleStart) return;
+
+    const archive: MonthlyArchive = {
+      month: cycleStart,
+      cycleStart,
+      cycleEnd: getDayBefore(newStart),
+      carriedIn: carryOver,
+      income: effectiveIncome,
+      categories: categories.map(c => ({ ...c })),
+      goals: goals.map(g => ({ ...g })),
+      sources: sources.map(s => ({ ...s })),
+      incomes: incomes.map(i => ({ ...i })),
+    };
+
+    const newIncomes: Income[] = input.incomes
+      .filter(i => i.amount > 0 && sources.some(s => s.id === i.sourceId))
+      .map((i, index) => ({
+        id: `inc-${Date.now()}-${index}`,
+        description: i.description.trim() || 'Income',
+        amount: i.amount,
+        sourceId: i.sourceId,
+        date: new Date(newStart).toISOString(),
+      }));
+    const received: Record<string, number> = {};
+    newIncomes.forEach(i => {
+      received[i.sourceId] = (received[i.sourceId] || 0) + i.amount;
+    });
+    const carry = sources.reduce((sum, s) => sum + (input.counted[s.id] ? (input.balances[s.id] ?? 0) : 0), 0);
+
+    setMonthlyArchives(prev => [...prev.filter(a => a.month !== archive.month), archive]);
+    setCategories(prev => prev.map(c => ({ ...c, spent: 0, expenses: [] })));
+    setIncomes(newIncomes);
+    setIncome(0);
+    // Each source starts the cycle with the real balance you entered, plus any income paid into it.
+    setSources(prev => prev.map(s => ({ ...s, balance: (input.balances[s.id] ?? s.balance ?? 0) + (received[s.id] || 0) })));
+    setCarryOver(carry);
+    setCycleStart(newStart);
+    setPendingCycleStart(null);
+    const range = paydayDay ? formatCycleRange(newStart, getCycleEnd(newStart, paydayDay)) : '';
+    addToast({
+      type: 'success',
+      message: `New pay cycle started (${range}). Budget: ${formatRupiah(carry + newIncomes.reduce((t, i) => t + i.amount, 0))}.`,
+    });
+  };
+
+  // "Skip details": the app works out the carry-over itself and leaves your source balances as they are.
+  const handleSkipNewCycleDetails = () => {
+    const target = pendingCycleStart;
+    setPendingCycleStart(null);
+    if (target) archiveCycleAndStartNew(target);
+  };
+
+  const handleCancelNewCycle = () => setPendingCycleStart(null);
 
 
   const handleSaveCategory = useCallback((categoryData: Pick<Category, 'name' | 'allocation' | 'color' | 'icon'> & { id?: string }) => {
@@ -859,6 +920,7 @@ export function useFinanceApp() {
     paydayDay, currentCycle, carryOver, cycleIncome,
     debts,
     settings, updateSettings, updateDashboardSection, resetSettings,
+    pendingCycleStart, handleCompleteNewCycle, handleSkipNewCycleDetails, handleCancelNewCycle,
     showOnboarding, closeOnboarding, openOnboarding,
     effectiveIncome, totalExpenses, totalSavings, totalSourceBalance,
     // handlers
