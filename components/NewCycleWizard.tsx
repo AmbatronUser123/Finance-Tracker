@@ -34,15 +34,12 @@ const toNumber = (value: string) => {
   return Number.isFinite(n) ? n : NaN;
 };
 
-const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, paydayDay, sources, categories, incomes, onComplete, onSkip, onCancel }) => {
-  // What the app expects each source to hold: its balance minus what you logged as spent from it this cycle
-  const expected = useMemo(() => {
-    const spent: Record<string, number> = {};
-    categories.forEach(c => c.expenses.forEach(e => {
-      spent[e.sourceId] = (spent[e.sourceId] || 0) + e.amount;
-    }));
-    return Object.fromEntries(sources.map(s => [s.id, (s.balance || 0) - (spent[s.id] || 0)])) as Record<string, number>;
-  }, [sources, categories]);
+const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, paydayDay, sources, incomes, onComplete, onSkip, onCancel }) => {
+  // What the app expects each source to hold: its current balance (spending already comes off it as you log it)
+  const expected = useMemo(
+    () => Object.fromEntries(sources.map(s => [s.id, s.balance || 0])) as Record<string, number>,
+    [sources]
+  );
 
   const [balances, setBalances] = useState<Record<string, string>>(() =>
     Object.fromEntries(sources.map(s => [s.id, String(Math.round(expected[s.id]))]))

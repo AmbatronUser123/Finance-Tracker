@@ -83,6 +83,29 @@ export function useFinanceApp() {
   const [categories, setCategories] = useLocalStorage<CategoryWithBudget[]>('categories', INITIAL_CATEGORIES as CategoryWithBudget[]);
   const [goals, setGoals] = useLocalStorage<Goal[]>('goals', []);
   const [sources, setSources] = useLocalStorage<TransactionSource[]>('sources', INITIAL_SOURCES);
+
+  // A source's balance is the real money in it: expenses lower it, income and payments raise it.
+  // All changes go through this one function so several changes can't overwrite each other.
+  const adjustBalances = useCallback((deltas: Record<string, number>) => {
+    setSources(prev => prev.map(s => (deltas[s.id] ? { ...s, balance: (s.balance || 0) + deltas[s.id] } : s)));
+  }, [setSources]);
+
+  // One-time conversion. Before this change a balance did not include spending, and the Sources page showed
+  // "Sisa" = balance - spending. Now the balance IS that remaining amount, so each source gets its spending taken off once.
+  React.useEffect(() => {
+    try {
+      if (window.localStorage.getItem('ft.balanceModel') === '2') return;
+      const spentBy: Record<string, number> = {};
+      categories.forEach(c => c.expenses.forEach(e => {
+        spentBy[e.sourceId] = (spentBy[e.sourceId] || 0) + e.amount;
+      }));
+      if (Object.keys(spentBy).length > 0) {
+        setSources(prev => prev.map(s => ({ ...s, balance: (s.balance || 0) - (spentBy[s.id] || 0) })));
+      }
+      window.localStorage.setItem('ft.balanceModel', '2');
+    } catch { /* storage unavailable: nothing to convert */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [incomes, setIncomes] = useLocalStorage<Income[]>('incomes', []);
   const [debts, setDebts] = useLocalStorage<Debt[]>('debts', []);
   // Pay cycle: payday (day of month, 0 = not set yet), the date the current cycle started,
@@ -202,11 +225,20 @@ export function useFinanceApp() {
         expenses: [...category.expenses, newExpense],
       };
       setCategories(categories.map(c => c.id === expense.categoryId ? updatedCategory : c));
+      adjustBalances({ [newExpense.sourceId]: -newExpense.amount });
       addToast({ type: 'success', message: 'Expense added!' });
     }
   };
 
   const handleEditExpense = useCallback((updated: Expense) => {
+    // Give the old amount back to the old source and take the new amount from the new one.
+    const original = categories.flatMap(c => c.expenses).find(e => e.id === updated.id);
+    if (original) {
+      const deltas: Record<string, number> = {};
+      deltas[original.sourceId] = (deltas[original.sourceId] || 0) + original.amount;
+      deltas[updated.sourceId] = (deltas[updated.sourceId] || 0) - updated.amount;
+      adjustBalances(deltas);
+    }
     setCategories(prev => {
       let originalCategoryId: string | null = null;
       let originalExpense: Expense | null = null;
@@ -248,7 +280,7 @@ export function useFinanceApp() {
       });
     });
     addToast({ type: 'success', message: 'Expense updated!' });
-  }, [setCategories, addToast]);
+  }, [categories, setCategories, adjustBalances, addToast]);
 
   const handleDeleteExpense = useCallback((expenseId: string) => {
     let found = false;
@@ -264,14 +296,17 @@ export function useFinanceApp() {
       }
       return cat;
     });
+    const removed = categories.flatMap(c => c.expenses).find(e => e.id === expenseId);
     if (found) {
       setCategories(updated);
+      if (removed) adjustBalances({ [removed.sourceId]: removed.amount });
       addToast({
         type: 'info',
         message: 'Expense removed.',
         action: {
           text: 'Undo',
           onClick: () => {
+            if (removed) adjustBalances({ [removed.sourceId]: -removed.amount });
             setCategories(prev => prev.map(cat => {
               if (deleted && cat.id === deleted.categoryId) {
                 return {
@@ -288,7 +323,7 @@ export function useFinanceApp() {
     } else {
       addToast({ type: 'error', message: 'Expense not found.' });
     }
-  }, [categories, setCategories, addToast]);
+  }, [categories, setCategories, adjustBalances, addToast]);
 
   const handleAddSource = useCallback((name: string, balance: number = 0) => {
     const newSource: TransactionSource = { id: `src-${Date.now()}`, name, balance };
@@ -722,7 +757,7 @@ export function useFinanceApp() {
   };
 
   const handleExportData = (format: 'json' | 'pdf' | 'csv') => {
-    const data = { categories, goals, income: cycleIncome, sources, incomes, debts, monthlyArchives, payCycle: { paydayDay, cycleStart, carryOver }, exportedAt: new Date().toISOString() };
+    const data = { categories, goals, income: cycleIncome, sources, incomes, debts, monthlyArchives, payCycle: { paydayDay, cycleStart, carryOver }, balanceModel: 2, exportedAt: new Date().toISOString() };
 
     if (format === 'json') {
       saveBackupFile(JSON.stringify(data, null, 2));
@@ -830,10 +865,19 @@ export function useFinanceApp() {
     }
 
     if (importedData.sources) {
+      // Backups made before balances became "real money" need their spending taken off once.
+      const spentBy: Record<string, number> = {};
+      if (importedData.balanceModel !== 2) {
+        (importedData.categories || []).forEach((cat: any) =>
+          (cat.expenses || []).forEach((exp: any) => {
+            if (exp.sourceId) spentBy[exp.sourceId] = (spentBy[exp.sourceId] || 0) + (Number(exp.amount) || 0);
+          })
+        );
+      }
       const normalized = importedData.sources.map((s: any) => ({
         id: s.id,
         name: s.name,
-        balance: typeof s.balance === 'number' ? s.balance : 0
+        balance: (typeof s.balance === 'number' ? s.balance : 0) - (spentBy[s.id] || 0)
       }));
       setSources(normalized);
     } else {
@@ -868,10 +912,7 @@ export function useFinanceApp() {
 
   const debtPaid = (d: Debt) => d.payments.reduce((t, p) => t + p.amount, 0);
 
-  // Applies all balance changes in ONE update, so several changes to different sources can't overwrite each other.
-  const applyBalanceChanges = (deltas: Record<string, number>) => {
-    setSources(prev => prev.map(s => (deltas[s.id] ? { ...s, balance: (s.balance || 0) + deltas[s.id] } : s)));
-  };
+  const applyBalanceChanges = adjustBalances;
 
   const handleAddDebt = (input: { person: string; amount: number; date: string; sourceId: string; note?: string; dueDate?: string }): boolean => {
     const person = input.person.trim();

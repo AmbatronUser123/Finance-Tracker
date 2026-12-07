@@ -3,6 +3,7 @@ import {
   FiRefreshCw, FiCheck, FiAlertTriangle, FiChevronDown, FiChevronUp,
   FiTrendingUp, FiTrendingDown, FiClock, FiRotateCcw,
 } from 'react-icons/fi';
+import { formatMoney } from '../src/utils/currency';
 
 type RSource = { id: string; name: string; balance?: number; saldo?: number };
 type LogRow = { sourceId: string; name: string; from: number; to: number };
@@ -13,7 +14,7 @@ const SEEN_KEY = 'ft.reconcile.verified.v1';
 const OPEN_KEY = 'ft.reconcile.open.v1';
 const BIG = 50000;
 
-const fmt = (n: number) => 'Rp' + Math.round(n).toLocaleString('id-ID');
+const fmt = (n: number) => formatMoney(Math.round(n));
 const balOf = (s: RSource) => Number(s.balance ?? s.saldo ?? 0);
 const readLog = (): LogEntry[] => { try { const r = localStorage.getItem(LOG_KEY); return r ? JSON.parse(r) : []; } catch { return []; } };
 const writeLog = (l: LogEntry[]) => { try { localStorage.setItem(LOG_KEY, JSON.stringify(l.slice(0, 50))); } catch {} };

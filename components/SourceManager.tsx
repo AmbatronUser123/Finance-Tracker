@@ -130,7 +130,7 @@ const SourceManager: React.FC<SourceManagerProps> = ({ sources, onAddSource, onD
                 ) : (
                   <>
                     <span className="font-medium">{source.name}</span>
-                    <span className="text-sm text-slate-600 dark:text-slate-300">Saldo: {formatRupiah(source.balance || 0)} • Total: {formatRupiah(total)} • Sisa: {formatRupiah(Math.max(0, (source.balance || 0) - total))} • {usedCount} tx</span>
+                    <span className="text-sm text-slate-600 dark:text-slate-300">Saldo: <span className={(source.balance || 0) < 0 ? 'font-medium text-red-600 dark:text-red-300' : ''}>{formatRupiah(source.balance || 0)}</span> • Total keluar: {formatRupiah(total)} • {usedCount} tx</span>
                   </>
                 )}
               </div>
