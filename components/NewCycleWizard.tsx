@@ -5,6 +5,7 @@ import { formatCycleRange, getCycleEnd } from '../src/utils/payCycle';
 
 interface NewCycleWizardProps {
   newStart: string;       // first day of the new cycle ('YYYY-MM-DD')
+  anchor?: string;        // the regular payday this cycle belongs to (differs from newStart when salary arrived early)
   paydayDay: number;
   sources: TransactionSource[];
   categories: Category[];
@@ -34,7 +35,7 @@ const toNumber = (value: string) => {
   return Number.isFinite(n) ? n : NaN;
 };
 
-const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, paydayDay, sources, incomes, onComplete, onSkip, onCancel }) => {
+const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, anchor, paydayDay, sources, incomes, onComplete, onSkip, onCancel }) => {
   // What the app expects each source to hold: its current balance (spending already comes off it as you log it)
   const expected = useMemo(
     () => Object.fromEntries(sources.map(s => [s.id, s.balance || 0])) as Record<string, number>,
@@ -93,7 +94,7 @@ const NewCycleWizard: React.FC<NewCycleWizardProps> = ({ newStart, paydayDay, so
         <div>
           <h2 id="new-cycle-title" className="text-xl font-semibold text-slate-900 dark:text-slate-100">Start your new pay cycle</h2>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            {formatCycleRange(newStart, getCycleEnd(newStart, paydayDay), true)}. Your current cycle will be archived and stays in Reports.
+            {formatCycleRange(newStart, getCycleEnd(anchor ?? newStart, paydayDay), true)}. Your current cycle will be archived and stays in Reports.
           </p>
         </div>
 

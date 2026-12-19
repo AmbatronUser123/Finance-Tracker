@@ -10,6 +10,8 @@ interface DataManagerProps {
   onResetCurrentCycleData?: () => void;
   onSyncCycleToToday?: () => void;
   isCycleOutOfSync?: boolean;
+  lastResetAt?: string | null;
+  onRestoreReset?: () => void;
 }
 
 const DataManager: React.FC<DataManagerProps> = ({
@@ -19,6 +21,8 @@ const DataManager: React.FC<DataManagerProps> = ({
   onResetCurrentCycleData,
   onSyncCycleToToday,
   isCycleOutOfSync = false,
+  lastResetAt = null,
+  onRestoreReset,
 }) => {
   const { addToast } = useToast();
 
@@ -143,7 +147,7 @@ const DataManager: React.FC<DataManagerProps> = ({
                 </button>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   {isCycleOutOfSync
-                    ? 'Your active cycle date does not match today. Click to fix the date without touching data.'
+                    ? 'A payday has passed but no new cycle was started. Click to move the cycle dates up to today without archiving or touching your data.'
                     : 'Aligns the active pay cycle dates with today without archiving.'}
                 </p>
               </div>
@@ -159,7 +163,22 @@ const DataManager: React.FC<DataManagerProps> = ({
                   Reset Current Cycle Data
                 </button>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Clears expenses & income in this cycle while keeping today&apos;s cycle dates.
+                  Clears expenses & income in this cycle. Nothing is archived, but you can undo it.
+                </p>
+              </div>
+            )}
+
+            {lastResetAt && onRestoreReset && (
+              <div>
+                <button
+                  onClick={onRestoreReset}
+                  className="flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 bg-slate-200 dark:bg-slate-700 rounded-lg shadow-sm hover:bg-slate-300 dark:hover:bg-slate-600 focus:outline-none focus:ring-2 focus:ring-accent-500"
+                >
+                  <FiRotateCcw />
+                  Undo last reset
+                </button>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Puts back the expenses and income removed on {new Date(lastResetAt).toLocaleString()}.
                 </p>
               </div>
             )}
@@ -174,7 +193,7 @@ const DataManager: React.FC<DataManagerProps> = ({
                 Start Next Pay Cycle Now
               </button>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Archives this cycle into Reports and advances to next month&apos;s payday.
+                Archives this cycle into Reports and starts a new one. If your salary came before payday, the new cycle starts today and takes over that payday.
               </p>
             </div>
           </div>

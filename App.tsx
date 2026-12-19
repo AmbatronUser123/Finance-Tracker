@@ -150,6 +150,8 @@ const AppContent: React.FC = () => {
             onResetCurrentCycleData={app.handleResetCurrentCycleData}
             onSyncCycleToToday={app.handleSyncCycleToToday}
             isCycleOutOfSync={app.isCycleOutOfSync}
+            lastResetAt={app.lastResetAt}
+            onRestoreReset={app.handleRestoreLastReset}
           />
         );
       case 'reports': {
@@ -243,6 +245,7 @@ const AppContent: React.FC = () => {
       {app.pendingCycleStart && (
         <NewCycleWizard
           newStart={app.pendingCycleStart}
+          anchor={app.pendingCycleAnchor ?? undefined}
           paydayDay={app.paydayDay}
           sources={app.sources}
           categories={app.categories}
